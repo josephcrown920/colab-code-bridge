@@ -1,10 +1,14 @@
 """Run this file in a Google Colab notebook cell or as a Python script.
 
-Set BRIDGE_URL and COLAB_WORKER_TOKEN in the Colab Secrets panel, or enter them
+Set BRIDGE_URL and COLAB_WORKER_TOKEN in Colab Secrets, or enter them
 when prompted. Never paste credentials into a notebook shared with others.
+Submitted code is executed in a child process with a reduced environment, but
+this is not a security sandbox: only accept code from trusted users.
 """
 import getpass
 import os
+import subprocess
+import sys
 import time
 import traceback
 
@@ -14,7 +18,29 @@ BASE_URL = (os.getenv("BRIDGE_URL") or input("Bridge URL (https://...): ")).rstr
 TOKEN = os.getenv("COLAB_WORKER_TOKEN") or getpass.getpass("Colab worker token: ")
 WORKER_ID = os.getenv("COLAB_WORKER_ID", "google-colab")
 POLL_SECONDS = 3
+EXECUTION_TIMEOUT = 120
+MAX_OUTPUT_CHARS = 128_000
 HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def execute_code(source: str) -> str:
+    # Do not pass bridge credentials or the worker's environment to submitted code.
+    safe_env = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8"}
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", source],
+        text=True,
+        capture_output=True,
+        timeout=EXECUTION_TIMEOUT,
+        env=safe_env,
+        cwd="/tmp",
+        check=False,
+    )
+    output = result.stdout
+    if result.stderr:
+        output += ("\n" if output else "") + result.stderr
+    if result.returncode != 0:
+        raise RuntimeError(output[-4000:] or f"Python exited with code {result.returncode}")
+    return output[:MAX_OUTPUT_CHARS]
 
 
 def run_worker():
@@ -36,14 +62,7 @@ def run_worker():
             job_id = task["id"]
             print(f"Running job {job_id} (attempt {task['attempt']})")
             try:
-                # Capture standard output and errors from submitted Python code.
-                import contextlib
-                import io
-                stdout = io.StringIO()
-                namespace = {"__name__": "__main__"}
-                with contextlib.redirect_stdout(stdout):
-                    exec(compile(task["code"], f"<bridge:{job_id}>", "exec"), namespace)
-                output = stdout.getvalue()
+                output = execute_code(task["code"])
                 result = requests.post(
                     f"{BASE_URL}/worker/jobs/{job_id}/complete",
                     headers=HEADERS,

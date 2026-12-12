@@ -19,6 +19,10 @@ WORKER_TOKEN = os.getenv("COLAB_WORKER_TOKEN", "")
 MAX_SOURCE_CHARS = 64_000
 MAX_OUTPUT_CHARS = 128_000
 LEASE_SECONDS = 180
+MIN_WORKERS = max(0, int(os.getenv('BRIDGE_MIN_WORKERS', '0')))
+MAX_WORKERS = max(MIN_WORKERS, min(5, int(os.getenv('BRIDGE_MAX_WORKERS', '5'))))
+JOBS_PER_WORKER = max(1, int(os.getenv('BRIDGE_JOBS_PER_WORKER', '1')))
+WORKER_STALE_SECONDS = 45
 
 app = FastAPI(title="Colab Code Bridge", version="1.0.0",
               description="Authenticated job queue between an app/agent and a Google Colab worker.")
@@ -82,6 +86,18 @@ def init_db() -> None:
         )
         """)
         db.execute("CREATE INDEX IF NOT EXISTS idx_jobs_status_created ON jobs(status, created_at)")
+        db.execute("""
+        CREATE TABLE IF NOT EXISTS workers (
+            worker_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'idle',
+            current_job TEXT,
+            capacity INTEGER NOT NULL DEFAULT 1,
+            runtime TEXT,
+            device TEXT,
+            last_seen REAL NOT NULL
+        )
+        """)
+        db.execute("CREATE INDEX IF NOT EXISTS idx_workers_last_seen ON workers(last_seen)")
 
 
 @app.on_event("startup")
@@ -105,6 +121,14 @@ class JobResult(BaseModel):
 
 class ClaimRequest(BaseModel):
     worker_id: str = Field(min_length=1, max_length=100)
+
+
+class WorkerHeartbeat(BaseModel):
+    worker_id: str = Field(min_length=1, max_length=100)
+    current_job: str | None = None
+    capacity: int = Field(default=1, ge=1, le=8)
+    runtime: str | None = Field(default="colab", max_length=80)
+    device: str | None = Field(default=None, max_length=80)
 
 
 class CompleteRequest(BaseModel):
@@ -150,10 +174,63 @@ def get_job(job_id: str) -> JobResult:
     return row_to_job(row)
 
 
+@app.post("/worker/heartbeat", dependencies=[Depends(worker_auth)])
+def worker_heartbeat(payload: WorkerHeartbeat) -> dict[str, Any]:
+    now = time.time()
+    status = "busy" if payload.current_job else "idle"
+    with connection() as db:
+        db.execute(
+            """INSERT INTO workers(worker_id,status,current_job,capacity,runtime,device,last_seen)
+               VALUES(?,?,?,?,?,?,?)
+               ON CONFLICT(worker_id) DO UPDATE SET status=excluded.status,
+               current_job=excluded.current_job, capacity=excluded.capacity,
+               runtime=excluded.runtime, device=excluded.device, last_seen=excluded.last_seen""",
+            (payload.worker_id, status, payload.current_job, payload.capacity,
+             payload.runtime, payload.device, now),
+        )
+    return {"worker_id": payload.worker_id, "status": status, "last_seen": now}
+
+
+@app.get("/v1/queue", dependencies=[Depends(client_auth)])
+def queue_status() -> dict[str, Any]:
+    now = time.time()
+    with connection() as db:
+        queued = db.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
+        running = db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+        active = db.execute("SELECT COUNT(*) FROM workers WHERE last_seen >= ?",
+                            (now - WORKER_STALE_SECONDS,)).fetchone()[0]
+    return {"queued": queued, "running": running, "active_workers": active,
+            "min_workers": MIN_WORKERS, "max_workers": MAX_WORKERS}
+
+
+@app.get("/v1/scaling", dependencies=[Depends(client_auth)])
+def scaling_status() -> dict[str, Any]:
+    now = time.time()
+    with connection() as db:
+        queued = db.execute("SELECT COUNT(*) FROM jobs WHERE status='queued'").fetchone()[0]
+        running = db.execute("SELECT COUNT(*) FROM jobs WHERE status='running'").fetchone()[0]
+        active = db.execute("SELECT COUNT(*) FROM workers WHERE last_seen >= ?",
+                            (now - WORKER_STALE_SECONDS,)).fetchone()[0]
+    needed_for_queue = (queued + JOBS_PER_WORKER - 1) // JOBS_PER_WORKER
+    desired = min(MAX_WORKERS, max(MIN_WORKERS, running + needed_for_queue))
+    return {
+        "desired_workers": desired, "active_workers": active,
+        "queued_jobs": queued, "running_jobs": running,
+        "min_workers": MIN_WORKERS, "max_workers": MAX_WORKERS,
+        "provisioning_enabled": False,
+        "provisioning_note": "Capacity target only. Google Colab does not provide a supported API to start or stop free runtimes automatically.",
+    }
+
+
 @app.post("/worker/claim", dependencies=[Depends(worker_auth)])
 def claim_job(payload: ClaimRequest) -> dict[str, Any]:
     now = time.time()
     with connection() as db:
+        db.execute(
+            """INSERT INTO workers(worker_id,status,last_seen) VALUES(?, 'idle', ?)
+               ON CONFLICT(worker_id) DO UPDATE SET last_seen=excluded.last_seen""",
+            (payload.worker_id, now),
+        )
         db.execute("BEGIN IMMEDIATE")
         # Expired leases are safely returned to the queue for another attempt.
         db.execute(
@@ -171,6 +248,8 @@ def claim_job(payload: ClaimRequest) -> dict[str, Any]:
             "UPDATE jobs SET status='running', lease_until=?, updated_at=?, attempts=attempts+1 "
             "WHERE id=? AND status='queued'", (lease_until, now, row["id"])
         )
+        db.execute("UPDATE workers SET status='busy', current_job=?, last_seen=? WHERE worker_id=?",
+                   (row["id"], now, payload.worker_id))
         claimed = db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone()
         db.execute("COMMIT")
     return {"job": {"id": claimed["id"], "code": claimed["source"],
@@ -187,6 +266,9 @@ def complete_job(job_id: str, payload: CompleteRequest) -> dict[str, str]:
         )
     if result.rowcount != 1:
         raise HTTPException(status_code=409, detail="Job is not running or does not exist")
+    with connection() as db:
+        db.execute("UPDATE workers SET status='idle', current_job=NULL, last_seen=? WHERE current_job=?",
+                   (now, job_id))
     return {"id": job_id, "status": "completed"}
 
 
@@ -200,4 +282,7 @@ def fail_job(job_id: str, payload: FailRequest) -> dict[str, str]:
         )
     if result.rowcount != 1:
         raise HTTPException(status_code=409, detail="Job is not running or does not exist")
+    with connection() as db:
+        db.execute("UPDATE workers SET status='idle', current_job=NULL, last_seen=? WHERE current_job=?",
+                   (now, job_id))
     return {"id": job_id, "status": "failed"}

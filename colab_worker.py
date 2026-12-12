@@ -47,6 +47,12 @@ def run_worker():
     print(f"Colab bridge worker connected: {BASE_URL}")
     while True:
         try:
+            requests.post(
+                f"{BASE_URL}/worker/heartbeat",
+                headers=HEADERS,
+                json={"worker_id": WORKER_ID, "capacity": 1, "runtime": "colab"},
+                timeout=15,
+            ).raise_for_status()
             response = requests.post(
                 f"{BASE_URL}/worker/claim",
                 headers=HEADERS,
@@ -61,6 +67,12 @@ def run_worker():
 
             job_id = task["id"]
             print(f"Running job {job_id} (attempt {task['attempt']})")
+            requests.post(
+                f"{BASE_URL}/worker/heartbeat",
+                headers=HEADERS,
+                json={"worker_id": WORKER_ID, "current_job": job_id, "capacity": 1, "runtime": "colab"},
+                timeout=15,
+            ).raise_for_status()
             try:
                 output = execute_code(task["code"])
                 result = requests.post(

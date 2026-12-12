@@ -9,8 +9,9 @@ os.environ["BRIDGE_DB_PATH"] = DB
 os.environ["BRIDGE_API_KEY"] = "test-client-secret"
 os.environ["COLAB_WORKER_TOKEN"] = "test-worker-secret"
 
-from app.main import app  # noqa: E402
+from app.main import app, init_db  # noqa: E402
 
+init_db()  # TestClient is intentionally used without a lifespan context manager.
 client = TestClient(app)
 CLIENT = {"Authorization": "Bearer test-client-secret"}
 WORKER = {"Authorization": "Bearer test-worker-secret"}

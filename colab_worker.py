@@ -10,13 +10,15 @@ import os
 import subprocess
 import sys
 import time
+import threading
+import uuid
 import traceback
 
 import requests
 
 BASE_URL = (os.getenv("BRIDGE_URL") or input("Bridge URL (https://...): ")).rstrip("/")
 TOKEN = os.getenv("COLAB_WORKER_TOKEN") or getpass.getpass("Colab worker token: ")
-WORKER_ID = os.getenv("COLAB_WORKER_ID", "google-colab")
+WORKER_ID = os.getenv("COLAB_WORKER_ID", f"google-colab-{uuid.uuid4().hex[:10]}")
 POLL_SECONDS = 3
 EXECUTION_TIMEOUT = 120
 MAX_OUTPUT_CHARS = 128_000
@@ -43,8 +45,22 @@ def execute_code(source: str) -> str:
     return output[:MAX_OUTPUT_CHARS]
 
 
+def keep_worker_heartbeat(job_id: str, stop_event: threading.Event) -> None:
+    while not stop_event.wait(15):
+        try:
+            requests.post(
+                f"{BASE_URL}/worker/heartbeat",
+                headers=HEADERS,
+                json={"worker_id": WORKER_ID, "current_job": job_id,
+                      "capacity": 1, "runtime": "colab"},
+                timeout=15,
+            ).raise_for_status()
+        except requests.RequestException as exc:
+            print(f"Worker heartbeat warning: {exc}")
+
+
 def run_worker():
-    print(f"Colab bridge worker connected: {BASE_URL}")
+    print(f"Colab bridge worker connected: {BASE_URL} ({WORKER_ID})")
     while True:
         try:
             requests.post(
@@ -73,6 +89,11 @@ def run_worker():
                 json={"worker_id": WORKER_ID, "current_job": job_id, "capacity": 1, "runtime": "colab"},
                 timeout=15,
             ).raise_for_status()
+            heartbeat_stop = threading.Event()
+            heartbeat_thread = threading.Thread(
+                target=keep_worker_heartbeat, args=(job_id, heartbeat_stop), daemon=True
+            )
+            heartbeat_thread.start()
             try:
                 output = execute_code(task["code"])
                 result = requests.post(
@@ -92,6 +113,9 @@ def run_worker():
                     timeout=30,
                 ).raise_for_status()
                 print(f"Job {job_id} failed:\n{error}")
+            finally:
+                heartbeat_stop.set()
+                heartbeat_thread.join(timeout=2)
         except KeyboardInterrupt:
             print("Worker stopped.")
             break

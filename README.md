@@ -5,7 +5,9 @@ A small authenticated job queue that lets an app or AI agent submit Python sourc
 ## Current architecture
 
 - **Client API** submits jobs and reads status/results using `BRIDGE_API_KEY`.
-- **Colab worker** claims jobs using `COLAB_WORKER_TOKEN`, executes them, and reports output.
+- **Colab workers** claim jobs using `COLAB_WORKER_TOKEN`, execute them, heartbeat their status, and report output.
+- **Worker telemetry** tracks active sessions, busy/idle state, runtime, and queue depth.
+- **Scaling policy** calculates a desired worker count from 0 to 5 but does not provision runtimes.
 - **Queue** uses SQLite WAL mode and atomic claims. Expired worker leases are re-queued.
 - **Limits**: 64,000 characters of source, 128,000 characters of output, 180-second worker lease.
 
@@ -40,9 +42,12 @@ Client endpoints require `Authorization: Bearer $BRIDGE_API_KEY`.
 
 - `POST /v1/jobs` with JSON `{"code":"print(1 + 1)"}` creates a job.
 - `GET /v1/jobs/{id}` returns `queued`, `running`, `completed`, or `failed`, plus output/error.
+- `GET /v1/queue` reports queued/running jobs and recently active workers.
+- `GET /v1/scaling` calculates a target count bounded by `BRIDGE_MIN_WORKERS` and `BRIDGE_MAX_WORKERS` (maximum 5).
 
 Worker endpoints require `Authorization: Bearer $COLAB_WORKER_TOKEN`.
 
+- `POST /worker/heartbeat` reports worker ID, current job, runtime, and capacity.
 - `POST /worker/claim` with `{"worker_id":"colab"}` atomically claims the next queued job.
 - `POST /worker/jobs/{id}/complete` with `{"output":"2"}`.
 - `POST /worker/jobs/{id}/fail` with `{"error":"traceback..." }`.
@@ -55,6 +60,10 @@ Interactive OpenAPI docs are available at `/docs`.
 pip install -r requirements.txt
 pytest -q
 ```
+
+## Autoscaling limitation
+
+The API calculates a desired worker count (0–5) and tracks connected workers. It does **not** start or stop Google Colab sessions: Colab does not offer a supported API for automatically provisioning free runtimes. Real automatic scale-out requires a compute provider with a provisioning API and may incur charges. No paid provider is enabled by default.
 
 ## Integration status
 

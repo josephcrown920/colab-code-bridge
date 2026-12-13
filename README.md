@@ -42,8 +42,10 @@ The registration endpoint may return a pending-approval state. Registration is n
 
 ### Capability safety rules
 
-- Below 24 GB free GPU VRAM, the worker can advertise only `lipsync`, and only when a matching lip-sync weight file is found.
-- At 24 GB or more free GPU VRAM, `video` is advertised only when ComfyUI is online and recognized video checkpoints (WAN, LTX, Hunyuan, SVD, AnimateDiff, CogVideo, Mochi, or SkyReels) are present; `motion` additionally requires MimicMotion weights.
+- Image is advertised only when Aurora's Flux.2 or SDXL model files and the matching ComfyUI nodes are present.
+- Video variants (LTX, Wan, SVD, AnimateDiff) are advertised only when their exact required model files and node classes are present. This prevents Aurora from selecting a different graph than the worker can execute.
+- Below 24 GB free GPU VRAM, heavy video and motion are not advertised; image and node-verified lip-sync may still be available.
+- At 24 GB or more free GPU VRAM, video variants are advertised only when their complete model/node sets are detected. Motion and lip-sync require their actual custom-node classes.
 - If CUDA, required model files, or the serving backend are missing, the worker does not advertise those capabilities.
 - `AURORA_MODELS_LOADED=true` is an explicit model-loader confirmation. Do not set it merely because files exist; the model must really be loaded in the runtime.
 - The public `/health` endpoint returns HTTP 503 until registration, tunnel, model-loader confirmation, and capability checks pass. Once ready, the same tunnel proxies Aurora's ComfyUI protocol routes (`/system_stats`, `/object_info`, `/prompt`, `/history`, and `/view`) to the local ComfyUI server. Aurora's ComfyUI health sweep probes `/system_stats`; Aurora's generation dispatcher submits and retrieves ComfyUI workflows through this proxy. The ComfyUI proxy requires a per-worker bearer token: the launcher generates one if `AURORA_WORKER_AUTH_TOKEN` is not supplied and registers it as the worker's private `auth_token` with Aurora. The public health endpoint exposes status only; it does not expose the proxy token.

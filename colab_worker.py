@@ -36,7 +36,7 @@ STATE = {
     "gpu": {},
     "capabilities": [],
     "models_verified": {},
-    "models_loaded": False,
+    "capabilities_ready": False,
     "ready": False,
     "health_gate": False,
     "health_probe_passed": False,
@@ -253,7 +253,7 @@ def _preflight():
     STATE["capabilities"] = capabilities
     # ComfyUI loads checkpoints lazily on the first prompt. Readiness requires
     # verified files and node classes for the exact Aurora workflow variants.
-    STATE["models_loaded"] = bool(comfy.get("online") and capabilities)
+    STATE["capabilities_ready"] = bool(comfy.get("online") and capabilities)
     STATE["comfyui"] = {
         "online": comfy.get("online", False),
         "object_info_count": comfy.get("object_info_count", 0),
@@ -261,7 +261,7 @@ def _preflight():
     }
     STATE["ready"] = bool(
         STATE["registered"] and STATE["tunnel_ready"]
-        and STATE["models_loaded"] and STATE["capabilities"]
+        and STATE["capabilities_ready"] and STATE["capabilities"]
     )
     return weights, comfy
 
@@ -322,7 +322,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             # response, which may echo private worker credentials from the API.
             safe_keys = (
                 "worker_id", "registered", "tunnel_ready", "gpu", "capabilities",
-                "models_verified", "models_loaded", "ready", "health_gate",
+                "models_verified", "capabilities_ready", "ready", "health_gate",
                 "health_probe_passed", "last_error", "comfyui", "public_url",
             )
             payload = {key: STATE[key] for key in safe_keys if key in STATE}
@@ -429,7 +429,7 @@ def run_aurora_worker():
     print("Registered with Aurora. Registration response:", STATE["registration"])
     print("Public health URL:", f"{public_url}/health")
 
-    if not STATE["models_loaded"]:
+    if not STATE["capabilities_ready"]:
         print(
             "NOT READY: ComfyUI, GPU, or required model/node checks are incomplete. "
             "ComfyUI loads model weights lazily when the first workflow is submitted."
@@ -452,7 +452,7 @@ def run_aurora_worker():
                 last_registration_refresh = time.time()
             _preflight()
             STATE["health_gate"] = bool(
-                STATE["registered"] and STATE["tunnel_ready"] and STATE["models_loaded"]
+                STATE["registered"] and STATE["tunnel_ready"] and STATE["capabilities_ready"]
                 and STATE["capabilities"]
             )
             # The public probe must return HTTP 200 before the worker reports ready.

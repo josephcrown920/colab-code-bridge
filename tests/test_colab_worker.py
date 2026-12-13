@@ -54,7 +54,7 @@ def test_capabilities_match_aurora_comfyui_workflow_variants():
     assert 'if gpu.get("available") and comfy.get("online"):' in source
 
 
-def test_heavy_workflows_require_minimum_free_vram():
+def test_heavy_workflows_require_minimum_total_vram():
     source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
     assert 'if gpu.get("total_gb", 0) >= GPU_MIN_VIDEO_TOTAL_GB:' in source
     assert 'GPU_MIN_VIDEO_TOTAL_GB = 24.0' in source

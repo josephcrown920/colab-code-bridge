@@ -155,12 +155,8 @@ def _preflight():
 
 
 class HealthHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        if self.path not in ("/health", "/"):
-            self.send_error(404)
-            return
-        payload = dict(STATE)
-        status = 200 if STATE["health_gate"] else 503
+    """Public health gate plus reverse proxy to local ComfyUI."""
+    def _send_json(self, payload, status):
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -168,9 +164,59 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _proxy(self):
+        if not STATE["ready"]:
+            self._send_json({"error": "Worker is not ready"}, 503)
+            return
+        allowed = ("/system_stats", "/object_info", "/prompt", "/history",
+                   "/view", "/queue", "/interrupt", "/free", "/upload/image",
+                   "/upload/mask", "/embeddings", "/models")
+        route = self.path.split("?", 1)[0]
+        if not any(route == p or route.startswith(p + "/") for p in allowed):
+            self._send_json({"error": "Path not allowed"}, 404)
+            return
+        body = None
+        if self.command in ("POST", "PUT", "PATCH"):
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            if length > 100 * 1024 * 1024:
+                self._send_json({"error": "Request body too large"}, 413)
+                return
+            body = self.rfile.read(length) if length else None
+        headers = {k: v for k, v in self.headers.items()
+                   if k.lower() not in ("host", "content-length", "connection")}
+        try:
+            response = requests.request(
+                self.command, f"{COMFY_URL}{self.path}",
+                headers=headers, data=body, timeout=(10, 900), stream=False
+            )
+            self.send_response(response.status_code)
+            for key, value in response.headers.items():
+                if key.lower() not in ("transfer-encoding", "connection", "content-encoding",
+                                       "content-length"):
+                    self.send_header(key, value)
+            self.send_header("Content-Length", str(len(response.content)))
+            self.end_headers()
+            self.wfile.write(response.content)
+        except requests.RequestException as exc:
+            self._send_json({"error": f"ComfyUI proxy error: {exc}"}, 502)
+
+    def do_GET(self):
+        if self.path == "/health":
+            self._send_json(dict(STATE), 200 if STATE["health_gate"] else 503)
+            return
+        self._proxy()
+
+    def do_POST(self):
+        self._proxy()
+
+    def do_PUT(self):
+        self._proxy()
+
+    def do_DELETE(self):
+        self._proxy()
+
     def log_message(self, *_args):
         return
-
 
 def _start_health_server():
     server = ThreadingHTTPServer(("0.0.0.0", HEALTH_PORT), HealthHandler)
@@ -231,7 +277,7 @@ def run_aurora_worker():
     registration = {
         "name": f"Google Colab GPU {STATE['gpu'].get('name') or WORKER_ID}",
         "endpoint_url": public_url,
-        "protocol": "custom",
+        "protocol": "comfyui",
         "capabilities": STATE["capabilities"],
         "max_concurrency": 1,
         "region": os.getenv("AURORA_REGION", "auto"),
@@ -268,8 +314,13 @@ def run_aurora_worker():
             )
             # The public probe must return HTTP 200 before the worker reports ready.
             if STATE["health_gate"]:
-                _wait_public_health(public_url)
                 STATE["ready"] = True
+                try:
+                    _wait_public_health(public_url)
+                except Exception:
+                    STATE["ready"] = False
+                    STATE["health_gate"] = False
+                    raise
                 print("Aurora worker READY:", public_url)
             else:
                 print("Aurora worker waiting for loaded models; /health remains HTTP 503.")

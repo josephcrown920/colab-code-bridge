@@ -35,7 +35,7 @@ The notebook at `notebooks/Colab_Code_Bridge_Worker.ipynb` is a single-cell laun
 1. Start the Colab runtime and open the notebook.
 2. Add these values under Colab Secrets (the key icon): `AURORA_REGISTER_SECRET`, `NGROK_AUTHTOKEN`, and `NGROK_STATIC_DOMAIN`.
 3. Ensure ComfyUI is running at `http://127.0.0.1:8188` and the required model weight files are present in the standard ComfyUI/model directories.
-4. Run the single cell. It inspects CUDA VRAM, checks the ComfyUI API and local weight files, starts the ngrok HTTPS tunnel, and registers the public endpoint with Aurora.
+4. Run the single cell. It inspects CUDA VRAM, checks the ComfyUI API and local weight files, starts an ngrok HTTPS tunnel with a ComfyUI-compatible reverse proxy, and registers the public endpoint with Aurora as protocol `comfyui`.
 5. The worker deliberately stays NOT READY until the inference runtime has actually loaded its model(s). Set `AURORA_MODELS_LOADED=true` in the runtime only after model loading is complete; the worker then requires the public ngrok `/health` endpoint to return HTTP 200 before it reports READY.
 
 The registration endpoint may return a pending-approval state. Registration is not the same as Aurora admin approval or production traffic activation.
@@ -46,7 +46,7 @@ The registration endpoint may return a pending-approval state. Registration is n
 - At 24 GB or more free GPU VRAM, `video` is advertised only when ComfyUI is online and model files are present; `motion` additionally requires MimicMotion weights.
 - If CUDA, required model files, or the serving backend are missing, the worker does not advertise those capabilities.
 - `AURORA_MODELS_LOADED=true` is an explicit model-loader confirmation. Do not set it merely because files exist; the model must really be loaded in the runtime.
-- The worker's `/health` endpoint returns HTTP 503 until registration, tunnel, model-loader confirmation, and capability checks pass.
+- The public `/health` endpoint returns HTTP 503 until registration, tunnel, model-loader confirmation, and capability checks pass. Once ready, the same tunnel proxies Aurora's ComfyUI protocol routes (`/system_stats`, `/object_info`, `/prompt`, `/history`, and `/view`) to the local ComfyUI server. Aurora's ComfyUI health sweep probes `/system_stats`; Aurora's generation dispatcher submits and retrieves ComfyUI workflows through this proxy.
 
 ### Run the legacy code-bridge queue worker
 

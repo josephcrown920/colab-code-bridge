@@ -304,8 +304,22 @@ def run_aurora_worker():
             "provided. Set AURORA_MODELS_LOADED=true only after the inference runtime "
             "has actually loaded its model(s), then restart this worker."
         )
+    last_registration_refresh = time.time()
     while True:
         try:
+            # Aurora's dispatcher uses last_heartbeat to reject stale workers.
+            # Re-registering the same normalized endpoint refreshes that timestamp
+            # while the Aurora endpoint deliberately preserves admin approval/state.
+            if time.time() - last_registration_refresh >= 25:
+                refresh = requests.post(
+                    AURORA_REGISTER_URL,
+                    headers={"apikey": register_secret, "Content-Type": "application/json"},
+                    json=registration,
+                    timeout=20,
+                )
+                refresh.raise_for_status()
+                STATE["registration"] = refresh.json()
+                last_registration_refresh = time.time()
             _preflight()
             STATE["ready"] = False
             STATE["health_gate"] = bool(

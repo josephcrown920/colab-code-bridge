@@ -132,14 +132,16 @@ def _preflight():
     if not gpu.get("available"):
         capabilities = []
     elif gpu["free_gb"] < GPU_MIN_VIDEO_GB:
-        capabilities = ["lipsync"] if STATE["models_verified"]["lipsync"] else []
+        # This worker registers as a ComfyUI endpoint. A checkpoint alone is
+        # not usable if the ComfyUI service itself is offline.
+        capabilities = ["lipsync"] if comfy.get("online") and STATE["models_verified"]["lipsync"] else []
     else:
         capabilities = []
         if STATE["models_verified"]["comfyui"]:
             capabilities.append("video")
         if STATE["models_verified"]["mimicmotion"] and comfy.get("online"):
             capabilities.append("motion")
-        if STATE["models_verified"]["lipsync"]:
+        if STATE["models_verified"]["lipsync"] and comfy.get("online"):
             capabilities.append("lipsync")
 
     STATE["capabilities"] = capabilities

@@ -27,7 +27,7 @@ AURORA_REGISTER_URL = os.getenv(
 )
 WORKER_ID = os.getenv("AURORA_WORKER_ID", f"colab-{uuid.uuid4().hex[:10]}")
 WORKER_AUTH_TOKEN = None
-GPU_MIN_VIDEO_GB = 24.0
+GPU_MIN_VIDEO_TOTAL_GB = 24.0
 HEALTH_PORT = int(os.getenv("AURORA_HEALTH_PORT", "8765"))
 COMFY_URL = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
 STATE = {
@@ -208,7 +208,7 @@ def _preflight():
 
         # Heavy video and motion graphs are only advertised when the GPU has
         # enough free VRAM; never route a large model to a smaller card.
-        if gpu.get("free_gb", 0) >= GPU_MIN_VIDEO_GB:
+        if gpu.get("total_gb", 0) >= GPU_MIN_VIDEO_TOTAL_GB:
             if ltx_ready:
                 capabilities.extend((
                     "video", "comfy:video:ltx:t2v", "comfy:video:ltx:i2v",
@@ -412,7 +412,7 @@ def run_aurora_worker():
         "capabilities": STATE["capabilities"],
         "max_concurrency": 1,
         "region": os.getenv("AURORA_REGION", "auto"),
-        "lanes": ["standard"] if STATE["gpu"].get("free_gb", 0) < GPU_MIN_VIDEO_GB else ["standard", "heavy"],
+        "lanes": ["standard"] if STATE["gpu"].get("total_gb", 0) < GPU_MIN_VIDEO_TOTAL_GB else ["standard", "heavy"],
     }
     response = requests.post(
         AURORA_REGISTER_URL,

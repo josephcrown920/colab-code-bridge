@@ -343,7 +343,6 @@ def run_aurora_worker():
                 STATE["registration"] = refresh.json()
                 last_registration_refresh = time.time()
             _preflight()
-            STATE["ready"] = False
             STATE["health_gate"] = bool(
                 STATE["registered"] and STATE["tunnel_ready"] and STATE["models_loaded"]
                 and STATE["capabilities"]

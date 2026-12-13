@@ -1,128 +1,339 @@
-"""Run this file in a Google Colab notebook cell or as a Python script.
+"""Aurora GPU worker bootstrap for Google Colab.
 
-Set BRIDGE_URL and COLAB_WORKER_TOKEN in Colab Secrets, or enter them
-when prompted. Never paste credentials into a notebook shared with others.
-Submitted code is executed in a child process with a reduced environment, but
-this is not a security sandbox: only accept code from trusted users.
+Keeps the legacy Colab Code Bridge queue worker available via WORKER_MODE=bridge.
+Aurora mode registers this runtime behind a public ngrok HTTPS endpoint and exposes
+a truthful health endpoint. Secrets are read from Colab userdata in the notebook.
 """
 import getpass
+import json
 import os
 import subprocess
 import sys
-import time
 import threading
-import uuid
+import time
 import traceback
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlparse
 
 import requests
 
-BASE_URL = (os.getenv("BRIDGE_URL") or input("Bridge URL (https://...): ")).rstrip("/")
-TOKEN = os.getenv("COLAB_WORKER_TOKEN") or getpass.getpass("Colab worker token: ")
-WORKER_ID = os.getenv("COLAB_WORKER_ID", f"google-colab-{uuid.uuid4().hex[:10]}")
-POLL_SECONDS = 3
-EXECUTION_TIMEOUT = 120
-MAX_OUTPUT_CHARS = 128_000
-HEADERS = {"Authorization": f"Bearer {TOKEN}"}
+AURORA_REGISTER_URL = os.getenv(
+    "AURORA_REGISTER_URL",
+    "https://www.auroraperformancestudio.com/api/public/workers/register",
+)
+WORKER_ID = os.getenv("AURORA_WORKER_ID", f"colab-{uuid.uuid4().hex[:10]}")
+GPU_MIN_VIDEO_GB = 24.0
+HEALTH_PORT = int(os.getenv("AURORA_HEALTH_PORT", "8765"))
+COMFY_URL = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
+STATE = {
+    "registered": False,
+    "tunnel_ready": False,
+    "gpu": {},
+    "capabilities": [],
+    "models_verified": {},
+    "models_loaded": False,
+    "ready": False,
+    "last_error": None,
+    "worker_id": WORKER_ID,
+}
 
 
-def execute_code(source: str) -> str:
-    # Do not pass bridge credentials or the worker's environment to submitted code.
-    safe_env = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8"}
-    result = subprocess.run(
-        [sys.executable, "-I", "-S", "-c", source],
-        text=True,
-        capture_output=True,
-        timeout=EXECUTION_TIMEOUT,
-        env=safe_env,
-        cwd="/tmp",
-        check=False,
+def _colab_secret(name):
+    try:
+        from google.colab import userdata
+        value = userdata.get(name)
+        if value:
+            return value
+    except Exception:
+        pass
+    return os.getenv(name)
+
+
+def _gpu_info():
+    try:
+        import torch
+        if not torch.cuda.is_available():
+            return {"available": False, "free_gb": 0.0, "total_gb": 0.0, "name": None}
+        free_b, total_b = torch.cuda.mem_get_info()
+        props = torch.cuda.get_device_properties(0)
+        return {
+            "available": True,
+            "free_gb": round(free_b / (1024 ** 3), 2),
+            "total_gb": round(total_b / (1024 ** 3), 2),
+            "name": props.name,
+        }
+    except Exception as exc:
+        return {"available": False, "free_gb": 0.0, "total_gb": 0.0, "name": None,
+                "error": str(exc)}
+
+
+def _find_weights():
+    roots = [
+        Path("/content/ComfyUI/models"),
+        Path("/content/models"),
+        Path("/workspace/ComfyUI/models"),
+    ]
+    found = {"comfyui": [], "mimicmotion": [], "lipsync": []}
+    for root in roots:
+        if not root.exists():
+            continue
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            name = path.name.lower()
+            suffix = path.suffix.lower()
+            if suffix not in {".safetensors", ".ckpt", ".pt", ".pth", ".bin"}:
+                continue
+            if any(k in name for k in ("mimicmotion", "mimic_motion")):
+                found["mimicmotion"].append(str(path))
+            if any(k in name for k in ("wav2lip", "lipsync", "lip_sync", "sadtalker")):
+                found["lipsync"].append(str(path))
+            if root.name.lower() == "models" and path.is_file():
+                found["comfyui"].append(str(path))
+    return found
+
+
+def _probe_comfyui():
+    try:
+        stats = requests.get(f"{COMFY_URL}/system_stats", timeout=5)
+        stats.raise_for_status()
+        info = requests.get(f"{COMFY_URL}/object_info", timeout=8)
+        info.raise_for_status()
+        return {"online": True, "system_stats": stats.json(),
+                "object_info_count": len(info.json())}
+    except Exception as exc:
+        return {"online": False, "error": str(exc)}
+
+
+def _preflight():
+    gpu = _gpu_info()
+    weights = _find_weights()
+    comfy = _probe_comfyui()
+    STATE["gpu"] = gpu
+    STATE["models_verified"] = {
+        "comfyui": bool(comfy.get("online") and weights["comfyui"]),
+        "mimicmotion": bool(weights["mimicmotion"]),
+        "lipsync": bool(weights["lipsync"]),
+        "comfyui_backend_online": bool(comfy.get("online")),
+        "weight_files": {key: len(value) for key, value in weights.items()},
+    }
+
+    # T4-class runtimes are deliberately restricted to lip-sync only.
+    if not gpu.get("available"):
+        capabilities = []
+    elif gpu["free_gb"] < GPU_MIN_VIDEO_GB:
+        capabilities = ["lipsync"] if STATE["models_verified"]["lipsync"] else []
+    else:
+        capabilities = []
+        if STATE["models_verified"]["comfyui"]:
+            capabilities.append("video")
+        if STATE["models_verified"]["mimicmotion"] and comfy.get("online"):
+            capabilities.append("motion")
+        if STATE["models_verified"]["lipsync"]:
+            capabilities.append("lipsync")
+
+    STATE["capabilities"] = capabilities
+    # A model must be explicitly confirmed loaded by the serving runtime.
+    # ComfyUI loads models lazily; a present checkpoint is not proof of a loaded model.
+    STATE["models_loaded"] = (
+        os.getenv("AURORA_MODELS_LOADED", "").strip().lower() == "true"
+        and bool(capabilities)
     )
-    output = result.stdout
-    if result.stderr:
-        output += ("\n" if output else "") + result.stderr
-    if result.returncode != 0:
-        raise RuntimeError(output[-4000:] or f"Python exited with code {result.returncode}")
-    return output[:MAX_OUTPUT_CHARS]
+    STATE["comfyui"] = {
+        "online": comfy.get("online", False),
+        "object_info_count": comfy.get("object_info_count", 0),
+        "error": comfy.get("error"),
+    }
+    STATE["ready"] = bool(
+        STATE["registered"] and STATE["tunnel_ready"] and
+        STATE["models_loaded"] and STATE["capabilities"]
+    )
+    return weights, comfy
 
 
-def keep_worker_heartbeat(job_id: str, stop_event: threading.Event) -> None:
-    while not stop_event.wait(15):
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path not in ("/health", "/"):
+            self.send_error(404)
+            return
+        payload = dict(STATE)
+        status = 200 if STATE["ready"] else 503
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        return
+
+
+def _start_health_server():
+    server = ThreadingHTTPServer(("0.0.0.0", HEALTH_PORT), HealthHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def _wait_public_health(public_url, timeout=45):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
         try:
-            requests.post(
-                f"{BASE_URL}/worker/heartbeat",
-                headers=HEADERS,
-                json={"worker_id": WORKER_ID, "current_job": job_id,
-                      "capacity": 1, "runtime": "colab"},
-                timeout=15,
-            ).raise_for_status()
+            response = requests.get(f"{public_url}/health", timeout=5)
+            if response.status_code == 200:
+                return True
+            last = f"HTTP {response.status_code}"
         except requests.RequestException as exc:
-            print(f"Worker heartbeat warning: {exc}")
+            last = str(exc)
+        time.sleep(2)
+    raise RuntimeError(f"Public ngrok /health did not return HTTP 200: {last}")
 
 
-def run_worker():
-    print(f"Colab bridge worker connected: {BASE_URL} ({WORKER_ID})")
+def run_aurora_worker():
+    register_secret = _colab_secret("AURORA_REGISTER_SECRET")
+    ngrok_token = _colab_secret("NGROK_AUTHTOKEN")
+    ngrok_domain = _colab_secret("NGROK_STATIC_DOMAIN")
+    if not register_secret or not ngrok_token or not ngrok_domain:
+        raise RuntimeError(
+            "Add AURORA_REGISTER_SECRET, NGROK_AUTHTOKEN and NGROK_STATIC_DOMAIN "
+            "to Google Colab Secrets, then rerun this cell."
+        )
+
+    try:
+        from pyngrok import ngrok
+    except ImportError:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "pyngrok"])
+        from pyngrok import ngrok
+
+    weights, comfy = _preflight()
+    print("GPU:", STATE["gpu"])
+    print("Verified model files:", STATE["models_verified"])
+    print("ComfyUI:", STATE["comfyui"])
+    print("Advertised capabilities:", STATE["capabilities"])
+    if not STATE["capabilities"]:
+        raise RuntimeError(
+            "No eligible model weights were verified. Install the required model "
+            "weights and ensure ComfyUI is running before registering this runtime."
+        )
+
+    ngrok.set_auth_token(ngrok_token)
+    tunnel = ngrok.connect(addr=HEALTH_PORT, proto="http", domain=ngrok_domain)
+    public_url = tunnel.public_url.rstrip("/")
+    STATE["tunnel_ready"] = True
+    STATE["public_url"] = public_url
+    _start_health_server()
+
+    registration = {
+        "name": f"Google Colab GPU {STATE['gpu'].get('name') or WORKER_ID}",
+        "endpoint_url": public_url,
+        "protocol": "custom",
+        "capabilities": STATE["capabilities"],
+        "max_concurrency": 1,
+        "region": os.getenv("AURORA_REGION", "auto"),
+        "lanes": ["standard"] if STATE["gpu"].get("free_gb", 0) < GPU_MIN_VIDEO_GB else ["standard", "heavy"],
+    }
+    response = requests.post(
+        AURORA_REGISTER_URL,
+        headers={"apikey": register_secret, "Content-Type": "application/json"},
+        json=registration,
+        timeout=20,
+    )
+    response.raise_for_status()
+    STATE["registered"] = True
+    STATE["registration"] = response.json()
+    # Require the public endpoint itself to pass health. It stays 503 until the
+    # serving runtime confirms its model loader has completed.
+    STATE["ready"] = False
+    print("Registered with Aurora. Registration response:", STATE["registration"])
+    print("Public health URL:", f"{public_url}/health")
+
+    if not STATE["models_loaded"]:
+        print(
+            "NOT READY: model files were found, but no loaded-model confirmation was "
+            "provided. Set AURORA_MODELS_LOADED=true only after the inference runtime "
+            "has actually loaded its model(s), then restart this worker."
+        )
     while True:
         try:
-            requests.post(
-                f"{BASE_URL}/worker/heartbeat",
-                headers=HEADERS,
-                json={"worker_id": WORKER_ID, "capacity": 1, "runtime": "colab"},
-                timeout=15,
-            ).raise_for_status()
-            response = requests.post(
-                f"{BASE_URL}/worker/claim",
-                headers=HEADERS,
-                json={"worker_id": WORKER_ID},
-                timeout=30,
+            _preflight()
+            STATE["ready"] = bool(
+                STATE["registered"] and STATE["tunnel_ready"] and STATE["models_loaded"]
+                and STATE["capabilities"]
             )
+            # Public check is required before any ready state is reported.
+            if STATE["ready"]:
+                _wait_public_health(public_url)
+                print("Aurora worker READY:", public_url)
+            else:
+                print("Aurora worker waiting for loaded models; /health remains HTTP 503.")
+            time.sleep(30)
+        except KeyboardInterrupt:
+            print("Stopping Aurora worker.")
+            break
+        except Exception as exc:
+            STATE["ready"] = False
+            STATE["last_error"] = str(exc)
+            print("Worker health check:", exc)
+            time.sleep(10)
+
+
+# Original authenticated code-bridge queue worker remains available.
+def run_bridge_worker():
+    import getpass
+    import subprocess
+    import traceback
+    import requests
+
+    base_url = (os.getenv("BRIDGE_URL") or input("Bridge URL (https://...): ")).rstrip("/")
+    token = os.getenv("COLAB_WORKER_TOKEN") or getpass.getpass("Colab worker token: ")
+    worker_id = os.getenv("COLAB_WORKER_ID", f"google-colab-{uuid.uuid4().hex[:10]}")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    def execute_code(source):
+        env = {"PATH": os.defpath, "PYTHONIOENCODING": "utf-8"}
+        result = subprocess.run([sys.executable, "-I", "-S", "-c", source],
+            text=True, capture_output=True, timeout=120, env=env, cwd="/tmp")
+        output = result.stdout + (("\n" if result.stdout else "") + result.stderr if result.stderr else "")
+        if result.returncode:
+            raise RuntimeError(output[-4000:] or f"Python exited {result.returncode}")
+        return output[:128000]
+
+    print(f"Colab bridge worker connected: {base_url} ({worker_id})")
+    while True:
+        try:
+            requests.post(f"{base_url}/worker/heartbeat", headers=headers,
+                json={"worker_id": worker_id, "capacity": 1, "runtime": "colab"},
+                timeout=15).raise_for_status()
+            response = requests.post(f"{base_url}/worker/claim", headers=headers,
+                json={"worker_id": worker_id}, timeout=30)
             response.raise_for_status()
             task = response.json().get("job")
-            if task is None:
-                time.sleep(POLL_SECONDS)
+            if not task:
+                time.sleep(3)
                 continue
-
             job_id = task["id"]
-            print(f"Running job {job_id} (attempt {task['attempt']})")
-            requests.post(
-                f"{BASE_URL}/worker/heartbeat",
-                headers=HEADERS,
-                json={"worker_id": WORKER_ID, "current_job": job_id, "capacity": 1, "runtime": "colab"},
-                timeout=15,
-            ).raise_for_status()
-            heartbeat_stop = threading.Event()
-            heartbeat_thread = threading.Thread(
-                target=keep_worker_heartbeat, args=(job_id, heartbeat_stop), daemon=True
-            )
-            heartbeat_thread.start()
             try:
                 output = execute_code(task["code"])
-                result = requests.post(
-                    f"{BASE_URL}/worker/jobs/{job_id}/complete",
-                    headers=HEADERS,
-                    json={"output": output},
-                    timeout=30,
-                )
-                result.raise_for_status()
-                print(f"Completed {job_id}")
+                requests.post(f"{base_url}/worker/jobs/{job_id}/complete", headers=headers,
+                    json={"output": output}, timeout=30).raise_for_status()
             except Exception:
                 error = traceback.format_exc()[-4000:]
-                requests.post(
-                    f"{BASE_URL}/worker/jobs/{job_id}/fail",
-                    headers=HEADERS,
-                    json={"error": error},
-                    timeout=30,
-                ).raise_for_status()
+                requests.post(f"{base_url}/worker/jobs/{job_id}/fail", headers=headers,
+                    json={"error": error}, timeout=30).raise_for_status()
                 print(f"Job {job_id} failed:\n{error}")
-            finally:
-                heartbeat_stop.set()
-                heartbeat_thread.join(timeout=2)
         except KeyboardInterrupt:
-            print("Worker stopped.")
             break
         except requests.RequestException as exc:
-            print(f"Bridge connection error: {exc}")
+            print("Bridge connection error:", exc)
             time.sleep(5)
 
 
 if __name__ == "__main__":
-    run_worker()
+    if os.getenv("WORKER_MODE", "aurora").lower() == "bridge":
+        run_bridge_worker()
+    else:
+        run_aurora_worker()

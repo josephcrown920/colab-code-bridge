@@ -44,3 +44,9 @@ def test_capabilities_require_the_serving_backend_to_be_online():
     assert 'if STATE["models_verified"]["lipsync"] and comfy.get("online"):' in source
     assert 'if STATE["models_verified"]["comfyui"]:' in source
     assert 'if STATE["models_verified"]["mimicmotion"] and STATE["models_verified"]["video"] and comfy.get("online"):' in source
+
+
+def test_motion_capability_uses_verified_video_weight_list():
+    source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
+    assert 'STATE["models_verified"]["mimicmotion"] and weights["video"] and comfy.get("online")' in source
+    assert 'STATE["models_verified"]["video"]' not in source

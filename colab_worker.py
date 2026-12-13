@@ -139,7 +139,7 @@ def _preflight():
         capabilities = []
         if STATE["models_verified"]["comfyui"]:
             capabilities.append("video")
-        if STATE["models_verified"]["mimicmotion"] and comfy.get("online"):
+        if STATE["models_verified"]["mimicmotion"] and STATE["models_verified"]["video"] and comfy.get("online"):
             capabilities.append("motion")
         if STATE["models_verified"]["lipsync"] and comfy.get("online"):
             capabilities.append("lipsync")

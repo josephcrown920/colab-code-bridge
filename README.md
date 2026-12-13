@@ -36,7 +36,7 @@ The notebook at `notebooks/Colab_Code_Bridge_Worker.ipynb` is a single-cell laun
 2. Add these values under Colab Secrets (the key icon): `AURORA_REGISTER_SECRET`, `NGROK_AUTHTOKEN`, and `NGROK_STATIC_DOMAIN`.
 3. Ensure ComfyUI is running at `http://127.0.0.1:8188` and the required model weight files are present in the standard ComfyUI/model directories.
 4. Run the single cell. It inspects CUDA VRAM, checks the ComfyUI API and local weight files, starts an ngrok HTTPS tunnel with a ComfyUI-compatible reverse proxy, and registers the public endpoint with Aurora as protocol `comfyui`.
-5. The worker deliberately stays NOT READY until the inference runtime has actually loaded its model(s). Set `AURORA_MODELS_LOADED=true` in the runtime only after model loading is complete; the worker then requires the public ngrok `/health` endpoint to return HTTP 200 before it reports READY.
+5. The worker checks the existing ComfyUI API, GPU, required model files and capability-specific node availability. ComfyUI loads models lazily on the first submitted workflow, so no manual `AURORA_MODELS_LOADED` flag is needed. The worker still requires the public ngrok `/health` endpoint to return HTTP 200 before it reports READY.
 
 The registration endpoint may return a pending-approval state. Registration is not the same as Aurora admin approval or production traffic activation.
 

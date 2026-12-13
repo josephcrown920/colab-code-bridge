@@ -170,19 +170,23 @@ def _preflight():
     capabilities = []
     flux2_ready = has_all_files(flux2_files) and has_nodes((
         "UNETLoader", "CLIPLoader", "FluxGuidance", "Flux2Scheduler",
-        "SamplerCustomAdvanced", "VAEDecode",
+        "BasicGuider", "KSamplerSelect", "EmptyFlux2LatentImage",
+        "RandomNoise", "SamplerCustomAdvanced", "VAEDecode", "SaveImage",
     ))
     sdxl_ready = "sd_xl_base_1.0.safetensors" in names and has_nodes((
         "CheckpointLoaderSimple", "CLIPTextEncode", "KSampler", "VAEDecode", "SaveImage",
     ))
     ltx_ready = has_all_files(ltx_files) and has_nodes((
-        "LTXAVTextEncoderLoader", "LTXVAudioVAELoader", "LTXVConditioning",
-        "LTXVEmptyLatentAudio", "LTXVConcatAVLatent", "LTXVSeparateAVLatent",
-        "LTXVAudioVAEDecode", "EmptyLTXVLatentVideo", "CreateVideo",
+        "CheckpointLoaderSimple", "CLIPTextEncode", "LTXAVTextEncoderLoader",
+        "LTXVAudioVAELoader", "LTXVConditioning", "LTXVEmptyLatentAudio",
+        "LTXVConcatAVLatent", "LTXVSeparateAVLatent", "LTXVAudioVAEDecode",
+        "EmptyLTXVLatentVideo", "KSamplerSelect", "ManualSigmas", "CFGGuider",
+        "RandomNoise", "SamplerCustomAdvanced", "VAEDecodeTiled", "CreateVideo",
     ))
     wan_ready = has_all_files(wan_files) and has_nodes((
-        "CLIPLoader", "VAELoader", "UNETLoader", "ModelSamplingSD3",
-        "KSamplerAdvanced", "CreateVideo",
+        "CLIPLoader", "VAELoader", "UNETLoader", "LoraLoaderModelOnly",
+        "CLIPTextEncode", "ModelSamplingSD3", "KSamplerAdvanced",
+        "VAEDecode", "CreateVideo",
     ))
     svd_ready = "svd_xt_1_1.safetensors" in names and has_nodes((
         "ImageOnlyCheckpointLoader", "SVD_img2vid_Conditioning",

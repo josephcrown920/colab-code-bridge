@@ -35,21 +35,35 @@ def test_colab_notebook_is_a_single_launcher_cell():
     assert notebook["nbformat"] == 4
     assert len(notebook["cells"]) == 1
     assert notebook["cells"][0]["cell_type"] == "code"
-    assert "AURORA_REGISTER_SECRET" in "".join(notebook["cells"][0]["source"])
+    source = "".join(notebook["cells"][0]["source"])
+    assert "AURORA_REGISTER_SECRET" in source
+    assert "COMFYUI_DIR" in source
+    assert "AURORA_MODELS_LOADED" not in source
 
 
-def test_capabilities_require_the_serving_backend_to_be_online():
+def test_capabilities_match_aurora_comfyui_workflow_variants():
     source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
-    assert 'capabilities = ["lipsync"] if comfy.get("online") and STATE["models_verified"]["lipsync"] else []' in source
-    assert 'if STATE["models_verified"]["lipsync"] and comfy.get("online"):' in source
-    assert 'if STATE["models_verified"]["comfyui"]:' in source
-    assert 'if STATE["models_verified"]["mimicmotion"] and STATE["models_verified"]["video"] and comfy.get("online"):' in source
+    assert '"comfy:image:flux2:t2i"' in source
+    assert '"comfy:image:flux2:edit"' in source
+    assert '"comfy:image:legacy:t2i"' in source
+    assert '"comfy:video:ltx:t2v"' in source
+    assert '"comfy:video:wan:t2v"' in source
+    assert '"comfy:video:legacy:i2v"' in source
+    assert '"comfy:video:legacy:t2v"' in source
+    assert 'object_info_classes' in source
+    assert 'if gpu.get("available") and comfy.get("online"):' in source
 
 
-def test_motion_capability_uses_verified_video_weight_list():
+def test_heavy_workflows_require_minimum_free_vram():
     source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
-    assert 'STATE["models_verified"]["mimicmotion"] and weights["video"] and comfy.get("online")' in source
-    assert 'STATE["models_verified"]["video"]' not in source
+    assert 'if gpu.get("free_gb", 0) >= GPU_MIN_VIDEO_GB:' in source
+    assert 'GPU_MIN_VIDEO_GB = 24.0' in source
+
+
+def test_motion_and_lipsync_require_their_actual_custom_nodes():
+    source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
+    assert '"MimicMotionSampler", "LoadImageFromUrl", "LoadVideoFromUrl"' in source
+    assert '"LatentSyncSampler", "LoadVideoFromUrl", "LoadAudioFromUrl"' in source
 
 
 def test_comfyui_lazy_model_loading_does_not_require_manual_loaded_flag():

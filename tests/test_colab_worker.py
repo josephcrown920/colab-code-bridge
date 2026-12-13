@@ -43,3 +43,4 @@ def test_capabilities_require_the_serving_backend_to_be_online():
     assert 'capabilities = ["lipsync"] if comfy.get("online") and STATE["models_verified"]["lipsync"] else []' in source
     assert 'if STATE["models_verified"]["lipsync"] and comfy.get("online"):' in source
     assert 'if STATE["models_verified"]["comfyui"]:' in source
+    assert 'if STATE["models_verified"]["mimicmotion"] and STATE["models_verified"]["video"] and comfy.get("online"):' in source

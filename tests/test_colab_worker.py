@@ -34,3 +34,10 @@ def test_colab_notebook_is_a_single_launcher_cell():
     assert len(notebook["cells"]) == 1
     assert notebook["cells"][0]["cell_type"] == "code"
     assert "AURORA_REGISTER_SECRET" in "".join(notebook["cells"][0]["source"])
+
+
+def test_capabilities_require_the_serving_backend_to_be_online():
+    source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
+    assert 'capabilities = ["lipsync"] if comfy.get("online") and STATE["models_verified"]["lipsync"] else []' in source
+    assert 'if STATE["models_verified"]["lipsync"] and comfy.get("online"):' in source
+    assert 'if STATE["models_verified"]["comfyui"]:' in source

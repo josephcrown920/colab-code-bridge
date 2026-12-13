@@ -69,7 +69,7 @@ def test_motion_and_lipsync_require_their_actual_custom_nodes():
 def test_comfyui_lazy_model_loading_does_not_require_manual_loaded_flag():
     source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
     assert 'os.getenv("AURORA_MODELS_LOADED"' not in source
-    assert 'STATE["models_loaded"] = bool(comfy.get("online") and capabilities)' in source
+    assert 'STATE["capabilities_ready"] = bool(comfy.get("online") and capabilities)' in source
     assert "ComfyUI loads checkpoints lazily" in source
 
 

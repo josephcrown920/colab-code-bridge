@@ -78,7 +78,7 @@ def _find_weights():
         Path("/content/models"),
         Path("/workspace/ComfyUI/models"),
     ]
-    found = {"comfyui": [], "mimicmotion": [], "lipsync": []}
+    found = {"comfyui": [], "video": [], "mimicmotion": [], "lipsync": []}
     for root in roots:
         if not root.exists():
             continue
@@ -89,6 +89,10 @@ def _find_weights():
             suffix = path.suffix.lower()
             if suffix not in {".safetensors", ".ckpt", ".pt", ".pth", ".bin"}:
                 continue
+            if any(k in name for k in (
+                "wan", "ltx", "hunyuan", "svd", "animatediff", "cogvideo", "mochi", "skyreels"
+            )):
+                found["video"].append(str(path))
             if any(k in name for k in ("mimicmotion", "mimic_motion")):
                 found["mimicmotion"].append(str(path))
             if any(k in name for k in ("wav2lip", "lipsync", "lip_sync", "sadtalker")):
@@ -116,7 +120,7 @@ def _preflight():
     comfy = _probe_comfyui()
     STATE["gpu"] = gpu
     STATE["models_verified"] = {
-        "comfyui": bool(comfy.get("online") and weights["comfyui"]),
+        "comfyui": bool(comfy.get("online") and weights["video"]),
         "mimicmotion": bool(weights["mimicmotion"]),
         "lipsync": bool(weights["lipsync"]),
         "comfyui_backend_online": bool(comfy.get("online")),

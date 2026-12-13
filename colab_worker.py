@@ -7,6 +7,7 @@ a truthful health endpoint. Secrets are read from Colab userdata in the notebook
 import getpass
 import json
 import os
+import secrets
 import subprocess
 import sys
 import threading
@@ -24,6 +25,7 @@ AURORA_REGISTER_URL = os.getenv(
     "https://www.auroraperformancestudio.com/api/public/workers/register",
 )
 WORKER_ID = os.getenv("AURORA_WORKER_ID", f"colab-{uuid.uuid4().hex[:10]}")
+WORKER_AUTH_TOKEN = None
 GPU_MIN_VIDEO_GB = 24.0
 HEALTH_PORT = int(os.getenv("AURORA_HEALTH_PORT", "8765"))
 COMFY_URL = os.getenv("COMFYUI_URL", "http://127.0.0.1:8188").rstrip("/")
@@ -165,6 +167,11 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _proxy(self):
+        expected = WORKER_AUTH_TOKEN or ""
+        received = self.headers.get("Authorization", "").removeprefix("Bearer ").strip()
+        if not expected or not secrets.compare_digest(received, expected):
+            self._send_json({"error": "Unauthorized"}, 401)
+            return
         if not STATE["ready"]:
             self._send_json({"error": "Worker is not ready"}, 503)
             return
@@ -274,10 +281,13 @@ def run_aurora_worker():
     STATE["public_url"] = public_url
     _start_health_server()
 
+    global WORKER_AUTH_TOKEN
+    WORKER_AUTH_TOKEN = _colab_secret("AURORA_WORKER_AUTH_TOKEN") or secrets.token_urlsafe(32)
     registration = {
         "name": f"Google Colab GPU {STATE['gpu'].get('name') or WORKER_ID}",
         "endpoint_url": public_url,
         "protocol": "comfyui",
+        "auth_token": WORKER_AUTH_TOKEN,
         "capabilities": STATE["capabilities"],
         "max_concurrency": 1,
         "region": os.getenv("AURORA_REGION", "auto"),

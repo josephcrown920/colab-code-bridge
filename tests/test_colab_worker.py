@@ -15,6 +15,8 @@ def test_aurora_worker_exposes_comfyui_protocol_and_readiness_gate():
     source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
     assert '"/api/public/workers/register"' in source
     assert '"protocol": "comfyui"' in source
+    assert '"auth_token": WORKER_AUTH_TOKEN' in source
+    assert 'secrets.compare_digest(received, expected)' in source
     assert '"/system_stats"' in source
     assert '"/prompt"' in source
     assert '"/history"' in source

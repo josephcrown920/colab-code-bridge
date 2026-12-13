@@ -28,13 +28,29 @@ uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 Keep both secrets private and configure them in your deployment platform's secret manager. Use HTTPS in production. The SQLite database must be on persistent storage; for multi-instance deployments, replace SQLite with PostgreSQL and a transactional queue.
 
-## Start the Colab worker
+## Start the Aurora GPU worker
 
-1. Deploy the API and copy its HTTPS base URL.
-2. Open a Google Colab notebook and install requests with `!pip -q install requests`.
-3. Store `BRIDGE_URL` and `COLAB_WORKER_TOKEN` in Colab Secrets, or enter them at the prompts.
-4. Run `colab_worker.py` in a cell (or paste its contents into a cell).
-5. Keep the runtime active while jobs are expected. Stop the cell/runtime to pause execution.
+The notebook at `notebooks/Colab_Code_Bridge_Worker.ipynb` is a single-cell launcher for the Aurora GPU registration mode.
+
+1. Start the Colab runtime and open the notebook.
+2. Add these values under Colab Secrets (the key icon): `AURORA_REGISTER_SECRET`, `NGROK_AUTHTOKEN`, and `NGROK_STATIC_DOMAIN`.
+3. Ensure ComfyUI is running at `http://127.0.0.1:8188` and the required model weight files are present in the standard ComfyUI/model directories.
+4. Run the single cell. It inspects CUDA VRAM, checks the ComfyUI API and local weight files, starts the ngrok HTTPS tunnel, and registers the public endpoint with Aurora.
+5. The worker deliberately stays NOT READY until the inference runtime has actually loaded its model(s). Set `AURORA_MODELS_LOADED=true` in the runtime only after model loading is complete; the worker then requires the public ngrok `/health` endpoint to return HTTP 200 before it reports READY.
+
+The registration endpoint may return a pending-approval state. Registration is not the same as Aurora admin approval or production traffic activation.
+
+### Capability safety rules
+
+- Below 20 GB free GPU VRAM, the worker can advertise only `lipsync`, and only when a matching lip-sync weight file is found.
+- At 24 GB or more free GPU VRAM, `video` is advertised only when ComfyUI is online and model files are present; `motion` additionally requires MimicMotion weights.
+- If CUDA, required model files, or the serving backend are missing, the worker does not advertise those capabilities.
+- `AURORA_MODELS_LOADED=true` is an explicit model-loader confirmation. Do not set it merely because files exist; the model must really be loaded in the runtime.
+- The worker's `/health` endpoint returns HTTP 503 until registration, tunnel, model-loader confirmation, and capability checks pass.
+
+### Run the legacy code-bridge queue worker
+
+To use this repository's original arbitrary-Python job queue instead of Aurora registration, set `WORKER_MODE=bridge` and provide `BRIDGE_URL` and `COLAB_WORKER_TOKEN` in Colab Secrets. Only run trusted jobs: this is not a security sandbox.
 
 ## API
 
@@ -61,9 +77,9 @@ pip install -r requirements.txt
 pytest -q
 ```
 
-## Autoscaling limitation
+## Autoscaling boundary
 
-The API calculates a desired worker count (0–5) and tracks connected workers. It does **not** start or stop Google Colab sessions: Colab does not offer a supported API for automatically provisioning free runtimes. Real automatic scale-out requires a compute provider with a provisioning API and may incur charges. No paid provider is enabled by default.
+The queue can calculate desired capacity and distribute work across workers that are already running. The Colab launcher registers one live GPU runtime; it does not create additional Colab runtimes or guarantee that Google will allocate a particular GPU. Paid Colab plans may change runtime availability and limits, but this repository still needs a supported provisioning integration to create additional sessions automatically. The worker pool can scale horizontally as additional runtimes are started and registered.
 
 ## Integration status
 

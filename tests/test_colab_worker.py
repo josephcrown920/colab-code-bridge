@@ -22,6 +22,8 @@ def test_aurora_worker_exposes_comfyui_protocol_and_readiness_gate():
     assert '"/history"' in source
     assert '"/view"' in source
     assert '_wait_public_health(public_url)' in source
+    assert '"health_probe_passed": False' in source
+    assert 'STATE["health_probe_passed"] = True' in source
     assert 'STATE["ready"] = True' in source
     assert 'STATE["ready"] = False' in source
 

@@ -216,7 +216,14 @@ class HealthHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            payload = dict(STATE)
+            # Never serialize the full internal state: it includes the registration
+            # response, which may echo private worker credentials from the API.
+            safe_keys = (
+                "worker_id", "registered", "tunnel_ready", "gpu", "capabilities",
+                "models_verified", "models_loaded", "ready", "health_gate",
+                "health_probe_passed", "last_error", "comfyui", "public_url",
+            )
+            payload = {key: STATE[key] for key in safe_keys if key in STATE}
             # During the first public probe the endpoint may return 200 once all
             # internal prerequisites pass, but it must not claim READY until that
             # exact public ngrok request has succeeded.

@@ -52,6 +52,13 @@ def test_motion_capability_uses_verified_video_weight_list():
     assert 'STATE["models_verified"]["video"]' not in source
 
 
+def test_comfyui_lazy_model_loading_does_not_require_manual_loaded_flag():
+    source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
+    assert 'os.getenv("AURORA_MODELS_LOADED"' not in source
+    assert 'STATE["models_loaded"] = bool(comfy.get("online") and capabilities)' in source
+    assert "ComfyUI loads checkpoints lazily" in source
+
+
 def test_public_health_payload_does_not_serialize_registration_credentials():
     source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
     assert 'safe_keys = (' in source

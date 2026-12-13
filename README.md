@@ -79,7 +79,9 @@ pytest -q
 
 ## Autoscaling boundary
 
-The queue can calculate desired capacity and distribute work across workers that are already running. The Colab launcher registers one live GPU runtime; it does not create additional Colab runtimes or guarantee that Google will allocate a particular GPU. Paid Colab plans may change runtime availability and limits, but this repository still needs a supported provisioning integration to create additional sessions automatically. The worker pool can scale horizontally as additional runtimes are started and registered.
+The queue calculates desired capacity and the Aurora GPU pool distributes work across registered workers. Google now publishes an official [Colab runtimes API](https://developers.google.com/colab/api/reference/rest/v1beta/runtimes/create) with runtime create/list/get/delete methods. Creating a runtime requires a Google OAuth access token authorized for the `https://www.googleapis.com/auth/colaboratory` scope and an eligible runtime spec returned by the runtime-specs API.
+
+This repository's current scaler does **not yet call that provisioning API**. It can use already-running Colab runtimes, but unattended scale-out still needs the Google OAuth refresh-token configuration, runtime bootstrap (ComfyUI plus the correct model weights), and a unique reachable endpoint for each additional runtime. A paid Colab subscription by itself is not an OAuth grant and does not automatically configure those pieces. The worker can scale horizontally once additional runtimes have been provisioned, bootstrapped, and registered.
 
 ## Integration status
 

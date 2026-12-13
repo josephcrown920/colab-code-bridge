@@ -38,6 +38,7 @@ STATE = {
     "models_loaded": False,
     "ready": False,
     "health_gate": False,
+    "health_probe_passed": False,
     "last_error": None,
     "worker_id": WORKER_ID,
 }
@@ -213,7 +214,12 @@ class HealthHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/health":
-            self._send_json(dict(STATE), 200 if STATE["health_gate"] else 503)
+            payload = dict(STATE)
+            # During the first public probe the endpoint may return 200 once all
+            # internal prerequisites pass, but it must not claim READY until that
+            # exact public ngrok request has succeeded.
+            payload["ready"] = bool(STATE["ready"] and STATE["health_probe_passed"])
+            self._send_json(payload, 200 if STATE["health_gate"] else 503)
             return
         self._proxy()
 
@@ -341,14 +347,18 @@ def run_aurora_worker():
                 and STATE["capabilities"]
             )
             # The public probe must return HTTP 200 before the worker reports ready.
+            STATE["ready"] = False
+            STATE["health_probe_passed"] = False
             if STATE["health_gate"]:
-                STATE["ready"] = True
                 try:
                     _wait_public_health(public_url)
                 except Exception:
                     STATE["ready"] = False
                     STATE["health_gate"] = False
+                    STATE["health_probe_passed"] = False
                     raise
+                STATE["health_probe_passed"] = True
+                STATE["ready"] = True
                 print("Aurora worker READY:", public_url)
             else:
                 print("Aurora worker waiting for loaded models; /health remains HTTP 503.")

@@ -74,11 +74,13 @@ def _gpu_info():
 
 
 def _find_weights():
+    comfy_dir = Path(os.getenv("COMFYUI_DIR", "/content/ComfyUI"))
     roots = [
-        Path("/content/ComfyUI/models"),
+        comfy_dir / "models",
         Path("/content/models"),
         Path("/workspace/ComfyUI/models"),
     ]
+    roots = list(dict.fromkeys(roots))
     found = {"comfyui": [], "video": [], "mimicmotion": [], "lipsync": []}
     for root in roots:
         if not root.exists():
@@ -145,12 +147,11 @@ def _preflight():
             capabilities.append("lipsync")
 
     STATE["capabilities"] = capabilities
-    # A model must be explicitly confirmed loaded by the serving runtime.
-    # ComfyUI loads models lazily; a present checkpoint is not proof of a loaded model.
-    STATE["models_loaded"] = (
-        os.getenv("AURORA_MODELS_LOADED", "").strip().lower() == "true"
-        and bool(capabilities)
-    )
+    # ComfyUI loads checkpoints lazily on the first prompt. Requiring a
+    # manual loaded-model flag before any job can run deadlocks a fresh worker.
+    # Readiness instead requires a live ComfyUI API, GPU, verified model files,
+    # and the node classes needed by the advertised capabilities.
+    STATE["models_loaded"] = bool(comfy.get("online") and capabilities)
     STATE["comfyui"] = {
         "online": comfy.get("online", False),
         "object_info_count": comfy.get("object_info_count", 0),
@@ -329,9 +330,8 @@ def run_aurora_worker():
 
     if not STATE["models_loaded"]:
         print(
-            "NOT READY: model files were found, but no loaded-model confirmation was "
-            "provided. Set AURORA_MODELS_LOADED=true only after the inference runtime "
-            "has actually loaded its model(s), then restart this worker."
+            "NOT READY: ComfyUI, GPU, or required model/node checks are incomplete. "
+            "ComfyUI loads model weights lazily when the first workflow is submitted."
         )
     last_registration_refresh = time.time()
     while True:
@@ -373,7 +373,7 @@ def run_aurora_worker():
             else:
                 STATE["ready"] = False
                 STATE["health_probe_passed"] = False
-                print("Aurora worker waiting for loaded models; /health remains HTTP 503.")
+                print("Aurora worker waiting for ComfyUI/GPU/model preflight; /health remains HTTP 503.")
             time.sleep(30)
         except KeyboardInterrupt:
             print("Stopping Aurora worker.")

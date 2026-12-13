@@ -347,8 +347,10 @@ def run_aurora_worker():
                 and STATE["capabilities"]
             )
             # The public probe must return HTTP 200 before the worker reports ready.
-            STATE["ready"] = False
-            STATE["health_probe_passed"] = False
+            # Preserve a previously verified READY state during periodic probes;
+            # on first boot (or after a failed probe) READY remains false until the
+            # public endpoint answers successfully.
+            STATE["ready"] = bool(STATE["health_probe_passed"] and STATE["health_gate"])
             if STATE["health_gate"]:
                 try:
                     _wait_public_health(public_url)
@@ -361,6 +363,8 @@ def run_aurora_worker():
                 STATE["ready"] = True
                 print("Aurora worker READY:", public_url)
             else:
+                STATE["ready"] = False
+                STATE["health_probe_passed"] = False
                 print("Aurora worker waiting for loaded models; /health remains HTTP 503.")
             time.sleep(30)
         except KeyboardInterrupt:

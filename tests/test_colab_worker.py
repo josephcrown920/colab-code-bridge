@@ -50,3 +50,10 @@ def test_motion_capability_uses_verified_video_weight_list():
     source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
     assert 'STATE["models_verified"]["mimicmotion"] and weights["video"] and comfy.get("online")' in source
     assert 'STATE["models_verified"]["video"]' not in source
+
+
+def test_public_health_payload_does_not_serialize_registration_credentials():
+    source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
+    assert 'safe_keys = (' in source
+    assert '"registration"' not in source[source.index('safe_keys = ('):source.index('payload = {key: STATE[key]')]
+    assert 'payload = {key: STATE[key] for key in safe_keys if key in STATE}' in source

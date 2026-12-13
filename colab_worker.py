@@ -81,7 +81,10 @@ def _find_weights():
         Path("/workspace/ComfyUI/models"),
     ]
     roots = list(dict.fromkeys(roots))
-    found = {"comfyui": [], "video": [], "mimicmotion": [], "lipsync": []}
+    found = {
+        "comfyui": [], "image": [], "video": [], "flux2": [], "ltx": [],
+        "wan": [], "svd": [], "animatediff": [], "mimicmotion": [], "lipsync": [],
+    }
     for root in roots:
         if not root.exists():
             continue
@@ -92,15 +95,25 @@ def _find_weights():
             suffix = path.suffix.lower()
             if suffix not in {".safetensors", ".ckpt", ".pt", ".pth", ".bin"}:
                 continue
-            if any(k in name for k in (
-                "wan", "ltx", "hunyuan", "svd", "animatediff", "cogvideo", "mochi", "skyreels"
-            )):
+            if any(k in name for k in ("wan", "ltx", "hunyuan", "svd", "animatediff", "cogvideo", "mochi", "skyreels")):
                 found["video"].append(str(path))
+            if "flux2" in name or "flux.2" in name:
+                found["flux2"].append(str(path))
+            if "ltx-2.3-22b-dev-fp8" in name or "gemma_3_12b_it_fp4_mixed" in name:
+                found["ltx"].append(str(path))
+            if "wan2.2_" in name or "umt5_xxl_fp8" in name or "wan_2.1_vae" in name:
+                found["wan"].append(str(path))
+            if "svd_xt_1_1" in name:
+                found["svd"].append(str(path))
+            if "v1-5-pruned-emaonly" in name or "mm_sd_v15_v2" in name:
+                found["animatediff"].append(str(path))
             if any(k in name for k in ("mimicmotion", "mimic_motion")):
                 found["mimicmotion"].append(str(path))
             if any(k in name for k in ("wav2lip", "lipsync", "lip_sync", "sadtalker")):
                 found["lipsync"].append(str(path))
-            if root.name.lower() == "models" and path.is_file():
+            if any(k in name for k in ("flux", "sdxl", "sd_xl", "stable-diffusion", "z-image")):
+                found["image"].append(str(path))
+            if root.name.lower() == "models":
                 found["comfyui"].append(str(path))
     return found
 
@@ -111,8 +124,10 @@ def _probe_comfyui():
         stats.raise_for_status()
         info = requests.get(f"{COMFY_URL}/object_info", timeout=8)
         info.raise_for_status()
+        object_info = info.json()
         return {"online": True, "system_stats": stats.json(),
-                "object_info_count": len(info.json())}
+                "object_info_count": len(object_info),
+                "object_info_classes": sorted(object_info.keys())}
     except Exception as exc:
         return {"online": False, "error": str(exc)}
 
@@ -121,36 +136,118 @@ def _preflight():
     gpu = _gpu_info()
     weights = _find_weights()
     comfy = _probe_comfyui()
-    STATE["gpu"] = gpu
-    STATE["models_verified"] = {
-        "comfyui": bool(comfy.get("online") and weights["video"]),
-        "mimicmotion": bool(weights["mimicmotion"]),
-        "lipsync": bool(weights["lipsync"]),
-        "comfyui_backend_online": bool(comfy.get("online")),
-        "weight_files": {key: len(value) for key, value in weights.items()},
-    }
+    classes = set(comfy.get("object_info_classes", []))
+    names = {Path(path).name.lower() for paths in weights.values() for path in paths}
 
-    # T4-class runtimes are deliberately restricted to lip-sync only.
-    if not gpu.get("available"):
-        capabilities = []
-    elif gpu["free_gb"] < GPU_MIN_VIDEO_GB:
-        # This worker registers as a ComfyUI endpoint. A checkpoint alone is
-        # not usable if the ComfyUI service itself is offline.
-        capabilities = ["lipsync"] if comfy.get("online") and STATE["models_verified"]["lipsync"] else []
-    else:
-        capabilities = []
-        if STATE["models_verified"]["comfyui"]:
-            capabilities.append("video")
-        if STATE["models_verified"]["mimicmotion"] and weights["video"] and comfy.get("online"):
-            capabilities.append("motion")
-        if STATE["models_verified"]["lipsync"] and comfy.get("online"):
+    def has_all_files(required):
+        return all(name.lower() in names for name in required)
+
+    def has_nodes(required):
+        return set(required).issubset(classes)
+
+    flux2_files = (
+        "flux2_dev_fp8mixed.safetensors",
+        "mistral_3_small_flux2_bf16.safetensors",
+        "full_encoder_small_decoder.safetensors",
+    )
+    ltx_files = (
+        "ltx-2.3-22b-dev-fp8.safetensors",
+        "gemma_3_12B_it_fp4_mixed.safetensors",
+    )
+    wan_files = (
+        "wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors",
+        "wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors",
+        "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors",
+        "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors",
+        "wan2.2_t2v_lightx2v_4steps_lora_v1.1_high_noise.safetensors",
+        "wan2.2_t2v_lightx2v_4steps_lora_v1.1_low_noise.safetensors",
+        "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors",
+        "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors",
+        "umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+        "wan_2.1_vae.safetensors",
+    )
+
+    capabilities = []
+    flux2_ready = has_all_files(flux2_files) and has_nodes((
+        "UNETLoader", "CLIPLoader", "FluxGuidance", "Flux2Scheduler",
+        "SamplerCustomAdvanced", "VAEDecode",
+    ))
+    sdxl_ready = "sd_xl_base_1.0.safetensors" in names and has_nodes((
+        "CheckpointLoaderSimple", "CLIPTextEncode", "KSampler", "VAEDecode", "SaveImage",
+    ))
+    ltx_ready = has_all_files(ltx_files) and has_nodes((
+        "LTXAVTextEncoderLoader", "LTXVAudioVAELoader", "LTXVConditioning",
+        "LTXVEmptyLatentAudio", "LTXVConcatAVLatent", "LTXVSeparateAVLatent",
+        "LTXVAudioVAEDecode", "EmptyLTXVLatentVideo", "CreateVideo",
+    ))
+    wan_ready = has_all_files(wan_files) and has_nodes((
+        "CLIPLoader", "VAELoader", "UNETLoader", "ModelSamplingSD3",
+        "KSamplerAdvanced", "CreateVideo",
+    ))
+    svd_ready = "svd_xt_1_1.safetensors" in names and has_nodes((
+        "ImageOnlyCheckpointLoader", "SVD_img2vid_Conditioning",
+        "VideoLinearCFGGuidance", "KSampler", "VAEDecode", "VHS_VideoCombine",
+        "LoadImageFromUrl",
+    ))
+    animatediff_ready = has_all_files((
+        "v1-5-pruned-emaonly.safetensors", "mm_sd_v15_v2.ckpt",
+    )) and has_nodes(("ADE_AnimateDiffLoaderGen1", "VHS_VideoCombine"))
+
+    if gpu.get("available") and comfy.get("online"):
+        if flux2_ready:
+            capabilities.extend(("image", "comfy:image:flux2:t2i"))
+            if "LoadImageFromUrl" in classes:
+                capabilities.append("comfy:image:flux2:edit")
+        elif sdxl_ready:
+            capabilities.extend(("image", "comfy:image:legacy:t2i"))
+
+        # Heavy video and motion graphs are only advertised when the GPU has
+        # enough free VRAM; never route a large model to a smaller card.
+        if gpu.get("free_gb", 0) >= GPU_MIN_VIDEO_GB:
+            if ltx_ready:
+                capabilities.extend((
+                    "video", "comfy:video:ltx:t2v", "comfy:video:ltx:i2v",
+                ))
+            if wan_ready:
+                capabilities.extend((
+                    "video", "comfy:video:wan:t2v", "comfy:video:wan:i2v",
+                ))
+            if svd_ready:
+                capabilities.extend(("video", "comfy:video:legacy:i2v"))
+            if animatediff_ready:
+                capabilities.extend(("video", "comfy:video:legacy:t2v"))
+            if has_nodes((
+                "MimicMotionSampler", "LoadImageFromUrl", "LoadVideoFromUrl",
+                "VideoCombine", "SaveVideo",
+            )):
+                capabilities.append("motion")
+
+        if has_nodes((
+            "LatentSyncSampler", "LoadVideoFromUrl", "LoadAudioFromUrl",
+            "VideoCombine", "SaveVideo",
+        )):
             capabilities.append("lipsync")
 
+    capabilities = list(dict.fromkeys(capabilities))
+    STATE["gpu"] = gpu
+    STATE["models_verified"] = {
+        "comfyui": bool(comfy.get("online")),
+        "image": bool("image" in capabilities),
+        "video": bool("video" in capabilities),
+        "flux2": flux2_ready,
+        "ltx": ltx_ready,
+        "wan": wan_ready,
+        "svd": svd_ready,
+        "animatediff": animatediff_ready,
+        "mimicmotion": "motion" in capabilities,
+        "lipsync": "lipsync" in capabilities,
+        "comfyui_backend_online": bool(comfy.get("online")),
+        "weight_files": {key: len(value) for key, value in weights.items()},
+        "loaded_node_classes": len(classes),
+    }
     STATE["capabilities"] = capabilities
-    # ComfyUI loads checkpoints lazily on the first prompt. Requiring a
-    # manual loaded-model flag before any job can run deadlocks a fresh worker.
-    # Readiness instead requires a live ComfyUI API, GPU, verified model files,
-    # and the node classes needed by the advertised capabilities.
+    # ComfyUI loads checkpoints lazily on the first prompt. Readiness requires
+    # verified files and node classes for the exact Aurora workflow variants.
     STATE["models_loaded"] = bool(comfy.get("online") and capabilities)
     STATE["comfyui"] = {
         "online": comfy.get("online", False),
@@ -158,11 +255,10 @@ def _preflight():
         "error": comfy.get("error"),
     }
     STATE["ready"] = bool(
-        STATE["registered"] and STATE["tunnel_ready"] and
-        STATE["models_loaded"] and STATE["capabilities"]
+        STATE["registered"] and STATE["tunnel_ready"]
+        and STATE["models_loaded"] and STATE["capabilities"]
     )
     return weights, comfy
-
 
 class HealthHandler(BaseHTTPRequestHandler):
     """Public health gate plus reverse proxy to local ComfyUI."""

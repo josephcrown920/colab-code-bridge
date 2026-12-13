@@ -1,8 +1,9 @@
-"""Aurora GPU worker bootstrap for Google Colab.
+"""Aurora GPU worker bootstrap for an existing ComfyUI GPU workspace.
 
-Keeps the legacy Colab Code Bridge queue worker available via WORKER_MODE=bridge.
-Aurora mode registers this runtime behind a public ngrok HTTPS endpoint and exposes
-a truthful health endpoint. Secrets are read from Colab userdata in the notebook.
+Colab is supported, but not required: the worker can run in any runtime where
+CUDA and an existing local ComfyUI server are available. It does not install
+ComfyUI or download model weights. The legacy Python queue remains available
+via WORKER_MODE=bridge.
 """
 import getpass
 import json

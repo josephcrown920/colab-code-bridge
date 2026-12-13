@@ -42,7 +42,7 @@ The registration endpoint may return a pending-approval state. Registration is n
 
 ### Capability safety rules
 
-- Below 20 GB free GPU VRAM, the worker can advertise only `lipsync`, and only when a matching lip-sync weight file is found.
+- Below 24 GB free GPU VRAM, the worker can advertise only `lipsync`, and only when a matching lip-sync weight file is found.
 - At 24 GB or more free GPU VRAM, `video` is advertised only when ComfyUI is online and recognized video checkpoints (WAN, LTX, Hunyuan, SVD, AnimateDiff, CogVideo, Mochi, or SkyReels) are present; `motion` additionally requires MimicMotion weights.
 - If CUDA, required model files, or the serving backend are missing, the worker does not advertise those capabilities.
 - `AURORA_MODELS_LOADED=true` is an explicit model-loader confirmation. Do not set it merely because files exist; the model must really be loaded in the runtime.

@@ -1,0 +1,34 @@
+import ast
+import json
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_colab_worker_python_syntax():
+    source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
+    ast.parse(source, filename="colab_worker.py")
+
+
+def test_aurora_worker_exposes_comfyui_protocol_and_readiness_gate():
+    source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
+    assert '"/api/public/workers/register"' in source
+    assert '"protocol": "comfyui"' in source
+    assert '"/system_stats"' in source
+    assert '"/prompt"' in source
+    assert '"/history"' in source
+    assert '"/view"' in source
+    assert '_wait_public_health(public_url)' in source
+    assert 'STATE["ready"] = True' in source
+    assert 'STATE["ready"] = False' in source
+
+
+def test_colab_notebook_is_a_single_launcher_cell():
+    notebook = json.loads(
+        (ROOT / "notebooks" / "Colab_Code_Bridge_Worker.ipynb").read_text(encoding="utf-8")
+    )
+    assert notebook["nbformat"] == 4
+    assert len(notebook["cells"]) == 1
+    assert notebook["cells"][0]["cell_type"] == "code"
+    assert "AURORA_REGISTER_SECRET" in "".join(notebook["cells"][0]["source"])

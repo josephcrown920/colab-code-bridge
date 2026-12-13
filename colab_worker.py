@@ -35,6 +35,7 @@ STATE = {
     "models_verified": {},
     "models_loaded": False,
     "ready": False,
+    "health_gate": False,
     "last_error": None,
     "worker_id": WORKER_ID,
 }
@@ -159,7 +160,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.send_error(404)
             return
         payload = dict(STATE)
-        status = 200 if STATE["ready"] else 503
+        status = 200 if STATE["health_gate"] else 503
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -260,13 +261,15 @@ def run_aurora_worker():
     while True:
         try:
             _preflight()
-            STATE["ready"] = bool(
+            STATE["ready"] = False
+            STATE["health_gate"] = bool(
                 STATE["registered"] and STATE["tunnel_ready"] and STATE["models_loaded"]
                 and STATE["capabilities"]
             )
-            # Public check is required before any ready state is reported.
-            if STATE["ready"]:
+            # The public probe must return HTTP 200 before the worker reports ready.
+            if STATE["health_gate"]:
                 _wait_public_health(public_url)
+                STATE["ready"] = True
                 print("Aurora worker READY:", public_url)
             else:
                 print("Aurora worker waiting for loaded models; /health remains HTTP 503.")

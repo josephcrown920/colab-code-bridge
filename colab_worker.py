@@ -423,8 +423,8 @@ def run_aurora_worker():
     response.raise_for_status()
     STATE["registered"] = True
     STATE["registration"] = response.json()
-    # Require the public endpoint itself to pass health. It stays 503 until the
-    # serving runtime confirms its model loader has completed.
+    # Require the public endpoint itself to pass health. It stays 503 until
+    # ComfyUI, GPU, model files and the exact workflow node classes are verified.
     STATE["ready"] = False
     print("Registered with Aurora. Registration response:", STATE["registration"])
     print("Public health URL:", f"{public_url}/health")

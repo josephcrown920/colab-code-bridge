@@ -373,6 +373,8 @@ def run_aurora_worker():
             break
         except Exception as exc:
             STATE["ready"] = False
+            STATE["health_gate"] = False
+            STATE["health_probe_passed"] = False
             STATE["last_error"] = str(exc)
             print("Worker health check:", exc)
             time.sleep(10)

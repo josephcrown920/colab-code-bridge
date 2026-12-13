@@ -56,8 +56,8 @@ def test_capabilities_match_aurora_comfyui_workflow_variants():
 
 def test_heavy_workflows_require_minimum_free_vram():
     source = (ROOT / "colab_worker.py").read_text(encoding="utf-8")
-    assert 'if gpu.get("free_gb", 0) >= GPU_MIN_VIDEO_GB:' in source
-    assert 'GPU_MIN_VIDEO_GB = 24.0' in source
+    assert 'if gpu.get("total_gb", 0) >= GPU_MIN_VIDEO_TOTAL_GB:' in source
+    assert 'GPU_MIN_VIDEO_TOTAL_GB = 24.0' in source
 
 
 def test_motion_and_lipsync_require_their_actual_custom_nodes():

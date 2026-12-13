@@ -13,6 +13,29 @@ A small authenticated job queue that lets an app or AI agent submit Python sourc
 
 > **Security warning:** this executes arbitrary Python code. Run the worker only for code from trusted users. The worker token protects queue endpoints; it does not sandbox submitted code. Use a dedicated Colab runtime and do not expose personal files, credentials, or mounted Drive data to untrusted jobs.
 
+## Attach an existing GPU + ComfyUI workspace (no Colab required)
+
+The Aurora worker can run inside any GPU workspace that already has ComfyUI
+installed. It does **not** install a second ComfyUI instance or download another
+model set. Keep ComfyUI running on `http://127.0.0.1:8188`, then set these
+environment variables in that same runtime:
+
+```bash
+export AURORA_REGISTER_SECRET="your-private-Aurora-registration-secret"
+export NGROK_AUTHTOKEN="your-ngrok-token"
+export NGROK_STATIC_DOMAIN="your-static-ngrok-domain"
+export COMFYUI_URL="http://127.0.0.1:8188"
+export COMFYUI_DIR="/path/to/the/existing/ComfyUI"
+pip install requests pyngrok
+python colab_worker.py
+```
+
+`COMFYUI_DIR` is optional when the existing installation is in
+`/content/ComfyUI` or `/workspace/ComfyUI`. The worker checks the actual
+ComfyUI model files and `/object_info` node classes, then advertises only the
+Aurora workflow variants it can execute. ComfyUI loads models lazily when the
+first job arrives; no manual loaded-model flag is required.
+
 ## Run the API
 
 Python 3.11+ is recommended.

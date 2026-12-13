@@ -218,7 +218,7 @@ def scaling_status() -> dict[str, Any]:
         "queued_jobs": queued, "running_jobs": running,
         "min_workers": MIN_WORKERS, "max_workers": MAX_WORKERS,
         "provisioning_enabled": False,
-        "provisioning_note": "Capacity target only. Google Colab does not provide a supported API to start or stop free runtimes automatically.",
+        "provisioning_note": "Capacity target only. Google provides a Colab runtimes API, but this bridge does not yet provision runtimes. Automatic scale-out requires Google OAuth credentials with the colaboratory scope plus runtime bootstrap and model storage configuration.",
     }
 
 
